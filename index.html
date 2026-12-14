@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Roblox GLB チェッカー</title>
+<style>
+:root{color-scheme:dark;--bg:#14131e;--panel:#201e2d;--edge:#3a354e;--text:#faf7ff;--sub:#c6bed5;--accent:#d1baff;--bad:#ffc29e;--ok:#a8e9d5}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#2b1e42,transparent 560px),var(--bg);color:var(--text);font:16px/1.65 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:42px 24px}.eyebrow{color:var(--accent);font-weight:750;letter-spacing:.14em;font-size:.8rem}h1{font-size:clamp(1.9rem,5vw,3.1rem);letter-spacing:-.035em;margin:.15em 0 .25em;line-height:1.2}p{margin:.35rem 0 .8rem}.quiet,small{color:var(--sub)}header{margin-bottom:27px}
+#drop{border:2px dashed #9b76d2;border-radius:20px;text-align:center;padding:28px 15px;background:#241d35}#drop.over{background:#3b2958;border-color:#f1dcff}#drop strong{display:block;font-size:1.2rem;margin-bottom:.7rem}
+button{background:var(--accent);color:#211534;border:0;border-radius:9px;font:inherit;font-weight:750;padding:.5em 1em;cursor:pointer;text-align:center}button.secondary{background:#383044;color:var(--text)}button:focus-visible,summary:focus-visible{outline:3px solid #fff;outline-offset:3px}button:disabled{opacity:.55;cursor:wait}
+#status{margin:15px 0;overflow-wrap:anywhere}#status.error,.warn{color:var(--bad)}.ok{color:var(--ok)}h2{font-size:1.13rem;margin:0 0 .45rem}h3{font-size:1rem;margin:.8rem 0 .3rem}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:1rem 0}.metric,section.panel{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:15px}.metric b{display:block;font-size:1.42rem}.panel{margin:.8rem 0}details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-weight:700}
+ul{margin:.3rem 0 .6rem;padding-left:1.3rem}li+li{margin-top:.25em}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:.35rem .55rem;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}td:last-child,th:last-child{text-align:right}a{color:var(--accent)}footer{border-top:1px solid var(--edge);margin-top:1.3rem;padding-top:1rem}.btnrow{display:flex;gap:.55rem;flex-wrap:wrap}
+@media(max-width:550px){main{padding:25px 16px}.metric{padding:10px}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><main>
+<header><div class="eyebrow">OFFLINE DEMO ・ NO UPLOAD</div><h1>Roblox GLB チェッカー</h1><p class="quiet">Studioに入れる前に、重いパーツ・テクスチャ・モーションをチェック。</p></header>
+<div id="drop"><strong>.glb ファイルをここにドロップ</strong><input type="file" id="input" accept=".glb,model/gltf-binary" hidden><button id="choose" type="button">GLBを選ぶ</button> <button id="demo" type="button" class="secondary">サンプルで試す</button><p class="quiet"><small>サンプルにニヤムのモデルは含まれません。自分のGLBでも試せます。</small></p></div>
+<p id="status" role="status" aria-live="polite">GLB 2.0に対応。モデルの書き換えはしません。</p>
+<div id="output" hidden></div>
+<footer class="quiet"><small>Roblox Studioの一般的な3Dモデル向け事前チェックです。実機表示、アバター専用要件、リグの動作やアップロード成功は判定しません。<a href="https://create.roblox.com/docs/onboarding/artists#meshes" target="_blank" rel="noopener">メッシュ仕様</a> · <a href="https://create.roblox.com/docs/art/modeling/texture-specifications" target="_blank" rel="noopener">テクスチャ仕様</a> · <a href="https://create.roblox.com/docs/cloud/guides/usage-assets#supported-asset-types-and-limits" target="_blank" rel="noopener">Open Cloud仕様</a></small></footer>
+</main><script>
+'use strict';
+const LIMITS = { triangles: 20000, texture: 4096, api: 20000000 };
+const fmt = new Intl.NumberFormat('ja-JP');
+const list = x => Array.isArray(x) ? x : [];
+const safeName = (x, fallback) => typeof x === 'string' && x.trim() ? x.trim().slice(0,300) : fallback;
+function parseGLB(data){
+  const v = new DataView(data);
+  if(v.byteLength < 20 || v.getUint32(0,true)!==0x46546c67) throw Error('GLBファイルではありません。.glbを選んでください。');
+  if(v.getUint32(4,true)!==2) throw Error('対応しているのはGLB 2.0のみです。');
+  if(v.getUint32(8,true)!==v.byteLength) throw Error('ファイルサイズがGLBヘッダーと一致しません。');
+  if(v.getUint32(16,true)!==0x4e4f534a) throw Error('GLB内のJSONを見つけられませんでした。');
+  const n=v.getUint32(12,true), end=20+n;
+  if(!n || n%4 || end>v.byteLength) throw Error('GLBのJSONチャンクの長さが不正です。');
+  let doc;
+  try { doc=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(data,20,n)).replace(/\0+$/,'')); } catch { throw Error('GLB内のJSONを読み取れませんでした。'); }
+  if(!doc || doc.asset?.version!=='2.0') throw Error('glTF 2.0のモデル情報を確認できませんでした。');
+  let bin=null;
+  for(let i=end;i<v.byteLength;){
+    if(i+8>v.byteLength) throw Error('GLBのチャンクヘッダーが途中で切れています。');
+    const size=v.getUint32(i,true), kind=v.getUint32(i+4,true);
+    if(size%4 || i+8+size>v.byteLength) throw Error('GLBのチャンクが途中で切れているか、長さが不正です。');
+    if(kind===0x004e4942 && bin===null) bin=new Uint8Array(data,i+8,size);
+    i+=8+size;
+  }
+  return {doc,bin};
+}
+function imageSize(b){
+  if(b.length<10) return null;
+  const d=new DataView(b.buffer,b.byteOffset,b.byteLength);
+  if(b.length>=24 && d.getUint32(0)===0x89504e47 && d.getUint32(4)===0x0d0a1a0a && d.getUint32(12)===0x49484452) return [d.getUint32(16),d.getUint32(20)];
+  if(b.length>=28 && d.getUint32(0)===0xab4b5458 && d.getUint32(4)===0x203230bb && d.getUint32(8)===0x0d0a1a0a) return [d.getUint32(20,true),d.getUint32(24,true)];
+  if(d.getUint16(0)===0xffd8){
+    for(let i=2;i+3<b.length;){
+      if(b[i++]!==255) return null;
+      while(i<b.length && b[i]===255) i++;
+      if(i+2>=b.length) return null;
+      const m=b[i++];
+      if(m===0xda||m===0xd9) return null;
+      if(m===0x01 || m>=0xd0 && m<=0xd7) continue;
+      const len=d.getUint16(i);
+      if(len<2 || i+len>b.length) return null;
+      if([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(m) && len>=8) return [d.getUint16(i+5),d.getUint16(i+3)];
+      i+=len;
+    }
+  }
+  if(b.length>=30 && d.getUint32(0)===0x52494646 && d.getUint32(8)===0x57454250){
+    const kind=d.getUint32(12);
+    if(kind===0x56503858) return [1+(b[24]|b[25]<<8|b[26]<<16),1+(b[27]|b[28]<<8|b[29]<<16)];
+    if(kind===0x5650384c && b[20]===47) return [1+(b[21]|(b[22]&63)<<8),1+(b[22]>>6|b[23]<<2|(b[24]&15)<<10)];
+    if(kind===0x56503820 && b[23]===157 && b[24]===1 && b[25]===42) return [d.getUint16(26,true)&16383,d.getUint16(28,true)&16383];
+  }
+  return null;
+}
+function imageBytes(img,doc,bin){
+  if(img?.uri){
+    if(typeof img.uri!=='string'||!/^data:[^,]*;base64,/i.test(img.uri)) return null;
+    try {const raw=atob(img.uri.slice(img.uri.indexOf(',')+1));return Uint8Array.from(raw,s=>s.charCodeAt(0));} catch {return null;}
+  }
+  const view=list(doc.bufferViews)[img?.bufferView], buf=list(doc.buffers)[0];
+  if(!view || !bin || view.buffer!==0 || buf?.uri) return null;
+  const start=view.byteOffset??0, len=view.byteLength;
+  return Number.isSafeInteger(start)&&Number.isSafeInteger(len)&&start>=0&&len>0&&len<=bin.length-start ? bin.subarray(start,start+len) : null;
+}
+function analyze(buf){
+  const {doc,bin}=parseGLB(buf), acc=list(doc.accessors), mesh=[];
+  list(doc.meshes).forEach((m,mi)=>list(m?.primitives).forEach((p,pi,all)=>{
+    const mode=p?.mode??4, count=acc[p?.indices??p?.attributes?.POSITION]?.count;
+    const triangles=![4,5,6].includes(mode)?null:Number.isSafeInteger(count)&&count>=0?(mode===4?Math.floor(count/3):Math.max(count-2,0)):null;
+    mesh.push({name:safeName(m?.name,'メッシュ '+(mi+1))+(all.length>1?' / パーツ '+(pi+1):''),triangles,relevant:[4,5,6].includes(mode),over:triangles>LIMITS.triangles});
+  }));
+  mesh.sort((a,b)=>(b.triangles??-1)-(a.triangles??-1));
+  const textures=list(doc.images).map((im,i)=>{
+    const data=imageBytes(im,doc,bin), dim=data&&imageSize(data), size=dim&&dim[0]>0&&dim[1]>0?dim:null;
+    return {name:safeName(im?.name,'画像 '+(i+1)),size,over:!!size&&Math.max(...size)>LIMITS.texture};
+  });
+  const animations=list(doc.animations).map((a,i)=>({name:safeName(a?.name,'名称なし '+(i+1)),named:typeof a?.name==='string'&&!!a.name.trim(),channels:list(a?.channels).length}));
+  const byName=(re)=>animations.some(a=>a.named&&a.channels>0&&re.test(a.name));
+  const clipNames={
+    Idle:byName(/idle|待機/i),
+    Walk:byName(/walk|歩行|歩き/i),
+    Wave:byName(/wave|手振り|手を振/i)
+  };
+  const skins=list(doc.skins).map(s=>list(s?.joints).length);
+  return {bytes:buf.byteLength,mesh,textures,animations,clipNames,skins,skinnedNodes:list(doc.nodes).filter(n=>Number.isInteger(n?.skin)).length,triTotal:mesh.reduce((s,m)=>s+(m.triangles??0),0)};
+}
+const $=id=>document.getElementById(id);
+const mk=(tag,str,cls)=>{const e=document.createElement(tag);if(str!==undefined)e.textContent=str;if(cls)e.className=cls;return e;};
+const status=$('status'), output=$('output'), input=$('input'), drop=$('drop'), choose=$('choose');
+function panel(t){const s=mk('section',undefined,'panel');s.append(mk('h2',t));output.append(s);return s;}
+function entries(p,items){const u=mk('ul');for(const [str,c] of items)u.append(mk('li',str,c));p.append(u);}
+function render(r,name){
+  const heavy=r.mesh.filter(m=>m.over), unknown=r.mesh.filter(m=>m.relevant&&m.triangles===null).length, other=r.mesh.filter(m=>!m.relevant).length;
+  const large=r.textures.filter(t=>t.over), unread=r.textures.filter(t=>!t.size).length, api=r.bytes>LIMITS.api;
+  let notes=[];
+  if(heavy.length) notes.push([heavy.length+' パーツが2万三角形超。Studioで自動簡略化されることがあります。','warn']);
+  if(large.length) notes.push([large.length+' 枚が4,096 px超。画像一覧で該当テクスチャを確認。','warn']);
+  if(api) notes.push(['Open Cloudの20 MB上限超。これはStudioのファイルサイズ判定ではありません。','warn']);
+  if(!r.clipNames.Walk) notes.push(['Walkの名前に合うモーションがGLB内に見つかりません。別名や別ファイルにある場合はStudio側で確認してください。','warn']);
+  if(unknown||unread||other)notes.push(['集計できないパーツ・画像があります。下の詳細を確認してください。','warn']);
+  if(!r.mesh.some(m=>m.relevant)) notes.push(['三角形メッシュが見つかりません。','warn']);
+  const div=mk('div',undefined,'metrics');
+  for(const [label,val] of [['容量',(r.bytes/1e6).toFixed(2)+' MB'],['パーツ数',fmt.format(r.mesh.length)],['三角形の合計',fmt.format(r.triTotal)],['モーション',fmt.format(r.animations.length)]]){const m=mk('div',undefined,'metric');m.append(mk('small',label),mk('b',val));div.append(m);}
+  output.append(div);
+  const sum=panel(notes.length?'確認ポイント':'チェック結果');
+  if(notes.length)entries(sum,notes);else sum.append(mk('p','このツールのチェック項目に警告はありません。','ok'));
+  const m=panel('メッシュ');
+  m.append(mk('p','上限の目安：GLBの各プリミティブ（Studioの各MeshPart）20,000三角形。','quiet'));
+  if(heavy.length) entries(m,heavy.slice(0,12).map(p=>[p.name+'：'+fmt.format(p.triangles)+' 三角形','warn']));
+  if(heavy.length>12) m.append(mk('p','残りは全パーツ一覧に表示。','quiet'));
+  if(unknown||other)m.append(mk('p','集計不能 '+unknown+' 件、線や点など '+other+' 件。合計には含めません。','quiet'));
+  if(r.mesh.length){
+    const det=mk('details'), wrap=mk('div',undefined,'table'), tab=mk('table'), head=mk('thead'), hr=mk('tr'), body=mk('tbody');
+    hr.append(mk('th','パーツ'),mk('th','三角形'));head.append(hr);
+    r.mesh.forEach(p=>{const row=mk('tr',undefined,p.over?'warn':undefined);row.append(mk('td',p.name),mk('td',p.triangles===null?'—':fmt.format(p.triangles)));body.append(row);});
+    tab.append(head,body);wrap.append(tab);det.append(mk('summary','全パーツを表示（'+r.mesh.length+'）'),wrap);m.append(det);
+  }
+  const t=panel('テクスチャ');
+  if(r.textures.length) entries(t,r.textures.map(v=>[v.name+'：'+(v.size?v.size.join(' × ')+' px':'寸法不明（外部ファイル・未対応形式など）'),v.over||!v.size?'warn':undefined]));
+  else t.append(mk('p','GLB内に画像の登録はありません。','quiet'));
+  const a=panel('ボーン・モーション');
+  a.append(mk('p',r.skins.length?'スキン '+r.skins.length+' 件 / ボーン '+r.skins.join('・')+' / スキンを参照するノード '+r.skinnedNodes:'スキンなし。'));
+  entries(a,Object.entries(r.clipNames).map(([k,v])=>[k+'：'+(v?'名前が一致するクリップあり':'名前が一致するクリップなし'),v?'ok':'quiet']));
+  if(r.animations.length)a.append(mk('p','収録クリップ：'+r.animations.map(x=>x.name+'（'+x.channels+'ch）').join('、')));
+  a.append(mk('small','名前で照合しています。アニメーションの見た目や実際の動きはStudioで確認してください。'));
+  const actions=mk('div',undefined,'btnrow'), save=mk('button','結果をTXTで保存','secondary');save.type='button';
+  save.addEventListener('click',()=>{
+    const lines=['Roblox GLB チェッカー',name,'容量: '+r.bytes+' bytes', 'パーツ: '+r.mesh.length+' / 三角形合計: '+r.triTotal, '',...notes.map(v=>v[0]),'', 'メッシュ',...r.mesh.map(v=>v.name+': '+(v.triangles??'未集計')), '', 'テクスチャ',...r.textures.map(v=>v.name+': '+(v.size?.join(' × ')??'不明')), '', 'モーション: '+r.animations.map(v=>v.name).join(', '), 'スキンのボーン数: '+r.skins.join(', ')];
+    const link=mk('a');link.href=URL.createObjectURL(new Blob(['\ufeff',lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));link.download='GLB-check-result.txt';document.body.append(link);link.click();setTimeout(()=>{URL.revokeObjectURL(link.href);link.remove()},1000);
+  });
+  actions.append(save);output.append(actions);output.hidden=false;
+}
+let selection=0;
+async function run(f){
+  const token=++selection;
+  output.replaceChildren();output.hidden=true;status.className='';
+  if(!f){status.textContent='ファイルを選んでください。';return;}
+  status.textContent=f.name+' を読み込み中…';
+  try {
+    const buf=await f.arrayBuffer();if(token!==selection)return;
+    const report=analyze(buf);render(report,f.name);status.textContent='解析完了：'+f.name;
+  } catch(e){if(token===selection){output.replaceChildren();output.hidden=true;status.textContent='読み込めません：'+(e?.message??'不明なエラー');status.className='error';}}
+}
+choose.addEventListener('click',()=>input.click());
+input.addEventListener('change',()=>{if(input.files[0])run(input.files[0]);input.value='';});
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+drop.addEventListener('dragenter',e=>{e.preventDefault();drop.classList.add('over');});
+drop.addEventListener('dragleave',e=>{if(!drop.contains(e.relatedTarget))drop.classList.remove('over');});
+drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over');if(e.dataTransfer?.files?.length)run(e.dataTransfer.files[0]);});
+
+$('demo').addEventListener('click',()=>{const data=new Uint8Array(61484);let i=0;for(const [part,n] of [[[103,108,84],1],[[70,2,0],1],[[0,0,44],1],[[240,0,0],1],[[252,4,0],1],[[0,74,83],1],[[79,78,123],1],[[34,97,115],1],[[115,101,116],1],[[34,58,32],1],[[123,34,118],1],[[101,114,115],1],[[105,111,110],1],[[34,58,32],1],[[34,50,46],1],[[48,34,44],1],[[32,34,103],1],[[101,110,101],1],[[114,97,116],1],[[111,114,34],1],[[58,32,34],1],[[79,102,102],1],[[108,105,110],1],[[101,32,99],1],[[104,101,99],1],[[107,101,114],1],[[32,100,101],1],[[109,111,34],1],[[125,44,32],1],[[34,115,99],1],[[101,110,101],1],[[115,34,58],1],[[32,91,123],1],[[34,110,111],1],[[100,101,115],1],[[34,58,32],1],[[91,48,93],1],[[125,93,44],1],[[32,34,115],1],[[99,101,110],1],[[101,34,58],1],[[32,48,44],1],[[32,34,110],1],[[111,100,101],1],[[115,34,58],1],[[32,91,123],1],[[34,109,101],1],[[115,104,34],1],[[58,32,48],1],[[125,93,44],1],[[32,34,109],1],[[101,115,104],1],[[101,115,34],1],[[58,32,91],1],[[123,34,110],1],[[97,109,101],1],[[34,58,32],1],[[34,227,130],1],[[181,227,131],1],[[179,227,131],1],[[151,227,131],1],[[171,227,131],1],[[145,227,131],1],[[188,227,131],1],[[132,34,44],1],[[32,34,112],1],[[114,105,109],1],[[105,116,105],1],[[118,101,115],1],[[34,58,32],1],[[91,123,34],1],[[97,116,116],1],[[114,105,98],1],[[117,116,101],1],[[115,34,58],1],[[32,123,34],1],[[80,79,83],1],[[73,84,73],1],[[79,78,34],1],[[58,32,48],1],[[125,44,32],1],[[34,105,110],1],[[100,105,99],1],[[101,115,34],1],[[58,32,49],1],[[44,32,34],1],[[109,97,116],1],[[101,114,105],1],[[97,108,34],1],[[58,32,48],1],[[125,93,125],1],[[93,44,32],1],[[34,97,99],1],[[99,101,115],1],[[115,111,114],1],[[115,34,58],1],[[32,91,123],1],[[34,98,117],1],[[102,102,101],1],[[114,86,105],1],[[101,119,34],1],[[58,32,48],1],[[44,32,34],1],[[99,111,109],1],[[112,111,110],1],[[101,110,116],1],[[84,121,112],1],[[101,34,58],1],[[32,53,49],1],[[50,54,44],1],[[32,34,99],1],[[111,117,110],1],[[116,34,58],1],[[32,51,44],1],[[32,34,116],1],[[121,112,101],1],[[34,58,32],1],[[34,86,69],1],[[67,51,34],1],[[44,32,34],1],[[109,105,110],1],[[34,58,32],1],[[91,48,44],1],[[32,48,44],1],[[32,48,93],1],[[44,32,34],1],[[109,97,120],1],[[34,58,32],1],[[91,49,44],1],[[32,49,44],1],[[32,48,93],1],[[125,44,32],1],[[123,34,98],1],[[117,102,102],1],[[101,114,86],1],[[105,101,119],1],[[34,58,32],1],[[49,44,32],1],[[34,99,111],1],[[109,112,111],1],[[110,101,110],1],[[116,84,121],1],[[112,101,34],1],[[58,32,53],1],[[49,50,49],1],[[44,32,34],1],[[99,111,117],1],[[110,116,34],1],[[58,32,54],1],[[48,48,48],1],[[51,44,32],1],[[34,116,121],1],[[112,101,34],1],[[58,32,34],1],[[83,67,65],1],[[76,65,82],1],[[34,125,44],1],[[32,123,34],1],[[98,117,102],1],[[102,101,114],1],[[86,105,101],1],[[119,34,58],1],[[32,50,44],1],[[32,34,99],1],[[111,109,112],1],[[111,110,101],1],[[110,116,84],1],[[121,112,101],1],[[34,58,32],1],[[53,49,50],1],[[54,44,32],1],[[34,99,111],1],[[117,110,116],1],[[34,58,32],1],[[50,44,32],1],[[34,116,121],1],[[112,101,34],1],[[58,32,34],1],[[83,67,65],1],[[76,65,82],1],[[34,44,32],1],[[34,109,105],1],[[110,34,58],1],[[32,91,48],1],[[93,44,32],1],[[34,109,97],1],[[120,34,58],1],[[32,91,49],1],[[93,125,44],1],[[32,123,34],1],[[98,117,102],1],[[102,101,114],1],[[86,105,101],1],[[119,34,58],1],[[32,51,44],1],[[32,34,99],1],[[111,109,112],1],[[111,110,101],1],[[110,116,84],1],[[121,112,101],1],[[34,58,32],1],[[53,49,50],1],[[54,44,32],1],[[34,99,111],1],[[117,110,116],1],[[34,58,32],1],[[50,44,32],1],[[34,116,121],1],[[112,101,34],1],[[58,32,34],1],[[86,69,67],1],[[52,34,125],1],[[93,44,32],1],[[34,109,97],1],[[116,101,114],1],[[105,97,108],1],[[115,34,58],1],[[32,91,123],1],[[34,112,98],1],[[114,77,101],1],[[116,97,108],1],[[108,105,99],1],[[82,111,117],1],[[103,104,110],1],[[101,115,115],1],[[34,58,32],1],[[123,34,98],1],[[97,115,101],1],[[67,111,108],1],[[111,114,84],1],[[101,120,116],1],[[117,114,101],1],[[34,58,32],1],[[123,34,105],1],[[110,100,101],1],[[120,34,58],1],[[32,48,125],1],[[125,125,93],1],[[44,32,34],1],[[116,101,120],1],[[116,117,114],1],[[101,115,34],1],[[58,32,91],1],[[123,34,115],1],[[111,117,114],1],[[99,101,34],1],[[58,32,48],1],[[125,93,44],1],[[32,34,105],1],[[109,97,103],1],[[101,115,34],1],[[58,32,91],1],[[123,34,98],1],[[117,102,102],1],[[101,114,86],1],[[105,101,119],1],[[34,58,32],1],[[52,44,32],1],[[34,109,105],1],[[109,101,84],1],[[121,112,101],1],[[34,58,32],1],[[34,105,109],1],[[97,103,101],1],[[47,112,110],1],[[103,34,44],1],[[32,34,110],1],[[97,109,101],1],[[34,58,32],1],[[34,227,130],1],[[181,227,131],1],[[179,227,131],1],[[151,227,131],1],[[171,232,137],1],[[178,34,125],1],[[93,44,32],1],[[34,97,110],1],[[105,109,97],1],[[116,105,111],1],[[110,115,34],1],[[58,32,91],1],[[123,34,110],1],[[97,109,101],1],[[34,58,32],1],[[34,73,100],1],[[108,101,34],1],[[44,32,34],1],[[115,97,109],1],[[112,108,101],1],[[114,115,34],1],[[58,32,91],1],[[123,34,105],1],[[110,112,117],1],[[116,34,58],1],[[32,50,44],1],[[32,34,111],1],[[117,116,112],1],[[117,116,34],1],[[58,32,51],1],[[125,93,44],1],[[32,34,99],1],[[104,97,110],1],[[110,101,108],1],[[115,34,58],1],[[32,91,123],1],[[34,115,97],1],[[109,112,108],1],[[101,114,34],1],[[58,32,48],1],[[44,32,34],1],[[116,97,114],1],[[103,101,116],1],[[34,58,32],1],[[123,34,110],1],[[111,100,101],1],[[34,58,32],1],[[48,44,32],1],[[34,112,97],1],[[116,104,34],1],[[58,32,34],1],[[114,111,116],1],[[97,116,105],1],[[111,110,34],1],[[125,125,93],1],[[125,93,44],1],[[32,34,98],1],[[117,102,102],1],[[101,114,86],1],[[105,101,119],1],[[115,34,58],1],[[32,91,123],1],[[34,98,117],1],[[102,102,101],1],[[114,34,58],1],[[32,48,44],1],[[32,34,98],1],[[121,116,101],1],[[79,102,102],1],[[115,101,116],1],[[34,58,32],1],[[48,44,32],1],[[34,98,121],1],[[116,101,76],1],[[101,110,103],1],[[116,104,34],1],[[58,32,51],1],[[54,125,44],1],[[32,123,34],1],[[98,117,102],1],[[102,101,114],1],[[34,58,32],1],[[48,44,32],1],[[34,98,121],1],[[116,101,79],1],[[102,102,115],1],[[101,116,34],1],[[58,32,51],1],[[54,44,32],1],[[34,98,121],1],[[116,101,76],1],[[101,110,103],1],[[116,104,34],1],[[58,32,54],1],[[48,48,48],1],[[51,125,44],1],[[32,123,34],1],[[98,117,102],1],[[102,101,114],1],[[34,58,32],1],[[48,44,32],1],[[34,98,121],1],[[116,101,79],1],[[102,102,115],1],[[101,116,34],1],[[58,32,54],1],[[48,48,52],1],[[48,44,32],1],[[34,98,121],1],[[116,101,76],1],[[101,110,103],1],[[116,104,34],1],[[58,32,56],1],[[125,44,32],1],[[123,34,98],1],[[117,102,102],1],[[101,114,34],1],[[58,32,48],1],[[44,32,34],1],[[98,121,116],1],[[101,79,102],1],[[102,115,101],1],[[116,34,58],1],[[32,54,48],1],[[48,52,56],1],[[44,32,34],1],[[98,121,116],1],[[101,76,101],1],[[110,103,116],1],[[104,34,58],1],[[32,51,50],1],[[125,44,32],1],[[123,34,98],1],[[117,102,102],1],[[101,114,34],1],[[58,32,48],1],[[44,32,34],1],[[98,121,116],1],[[101,79,102],1],[[102,115,101],1],[[116,34,58],1],[[32,54,48],1],[[48,56,48],1],[[44,32,34],1],[[98,121,116],1],[[101,76,101],1],[[110,103,116],1],[[104,34,58],1],[[32,57,56],1],[[125,93,44],1],[[32,34,98],1],[[117,102,102],1],[[101,114,115],1],[[34,58,32],1],[[91,123,34],1],[[98,121,116],1],[[101,76,101],1],[[110,103,116],1],[[104,34,58],1],[[32,54,48],1],[[49,55,56],1],[[125,93,125],1],[[32,32,32],1],[[20,235,0],1],[[0,66,73],1],[[78,0,0],1],[[0,0,0],4],[[0,128,63],1],[[0,0,0],4],[[0,0,128],1],[[63,0,0],1],[[0,0,0],1],[[1,2,0],20001],[[0,0,0],2],[[128,63,0],1],[[0,0,0],4],[[0,128,63],1],[[0,0,0],4],[[0,0,128],1],[[63,137,80],1],[[78,71,13],1],[[10,26,10],1],[[0,0,0],1],[[13,73,72],1],[[68,82,0],1],[[0,0,32],1],[[0,0,0],1],[[32,8,2],1],[[0,0,0],1],[[252,24,237],1],[[163,0,0],1],[[0,41,73],1],[[68,65,84],1],[[120,156,237],1],[[205,49,1],1],[[0,0,8],1],[[195,48,64],1],[[249,164,99],1],[[2,190,84],1],[[64,211,169],1],[[212,103,243],1],[[122,7,0],1],[[0,0,0],2],[[0,0,135],1],[[45,174,227],1],[[1,64,245],1],[[62,6,92],1],[[0,0,0],1],[[0,73,69],1],[[78,68,174],1],[[66,96,130],1],[[0,0],1]]){for(let repeat=0;repeat<n;repeat++){data.set(part,i);i+=part.length;}}run(new File([data],'サンプル.glb'));});
+</script></body></html>
